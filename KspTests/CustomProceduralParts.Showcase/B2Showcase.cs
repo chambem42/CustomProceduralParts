@@ -202,17 +202,102 @@ namespace CustomProceduralParts.Showcase
         internal const float CursorSpeed = 1.5f;
         internal static int Quick(int frames) => Mathf.Max(1, Mathf.RoundToInt(frames / CursorSpeed));
 
+        // ---- a hand on the mouse: every reach and drag its own speed, a little off-centre ---------------------------
+
+        // Seeded, so a take moves the same way on every run.
+        internal static System.Random Rng = new System.Random(1118);
+        internal static void Reseed(int seed) => Rng = new System.Random(seed);
+        internal static float Rand(float a, float b) => a + (float)Rng.NextDouble() * (b - a);
+
+        /// <summary>
+        /// One stroke's progress over its time: minimum-jerk (smooth start and stop) on a warped clock, so it speeds
+        /// up quickly and slows down longer into the target, as a hand reaches, by a random amount.
+        /// </summary>
+        internal struct Stroke
+        {
+            public float Warp;
+            public static Stroke Random() => new Stroke { Warp = Rand(0.68f, 1.02f) };
+            public float At(float t)
+            {
+                float u = Mathf.Pow(Mathf.Clamp01(t), Warp);
+                return u * u * u * (10f + u * (-15f + 6f * u));
+            }
+        }
+
+        // A drag's frame count: the take's, at cursor speed, give or take a fifth.
+        internal static int DragFrames(int n) => Mathf.Max(2, Mathf.RoundToInt(Quick(n) * Rand(0.85f, 1.2f)));
+
+        // The cursor to a point. Longer reaches take longer, by log distance as pointing does (the take's frame
+        // count is for about 400 px), give or take; the path bows a little, a long one now and then overshoots and
+        // comes back, and the cursor settles a frame or two before the caller presses.
         internal static IEnumerator MoveCursor(Func<Vector2> to, int n)
         {
-            n = Quick(n);
             FrameRecorder.CursorVisible = true;
-            Vector2 from = FrameRecorder.CursorPos;
-            for (int i = 1; i <= n; ++i)
+            Vector2 from = FrameRecorder.CursorPos, end = to();
+            float d = (end - from).magnitude;
+            if (d > 2f)
             {
-                FrameRecorder.CursorPos = Vector2.Lerp(from, to(), Smooth((float)i / n));
+                float fitts = Mathf.Clamp(Mathf.Log(d / 24f + 1f, 2f) / Mathf.Log(400f / 24f + 1f, 2f), 0.45f, 1.3f);
+                n = Mathf.Max(4, Mathf.RoundToInt(Quick(n) * fitts * Rand(0.85f, 1.2f)));
+                Vector2 dir = (end - from) / d, perp = new Vector2(-dir.y, dir.x);
+                bool over = d > 220f && Rng.NextDouble() < 0.35;
+                Vector2 miss = over ? dir * d * Rand(0.025f, 0.06f) + perp * Rand(-6f, 6f) : Vector2.zero;
+                float bow = Mathf.Min(d * Rand(0.02f, 0.07f), 40f) * (Rng.NextDouble() < 0.5 ? -1f : 1f);
+                Stroke st = Stroke.Random();
+                for (int i = 1; i <= n; ++i)
+                {
+                    float s = st.At((float)i / n);
+                    FrameRecorder.CursorPos = Vector2.LerpUnclamped(from, to() + miss, s) + perp * (bow * Mathf.Sin(Mathf.PI * s));
+                    B9PanelOff();
+                    yield return null;
+                }
+                if (over)
+                {
+                    Vector2 at = FrameRecorder.CursorPos;
+                    Stroke back = Stroke.Random();
+                    int m = Rng.Next(5, 9);
+                    for (int i = 1; i <= m; ++i)
+                    {
+                        FrameRecorder.CursorPos = Vector2.Lerp(at, to(), back.At((float)i / m));
+                        B9PanelOff();
+                        yield return null;
+                    }
+                }
+            }
+            for (int i = Rng.Next(1, 4); i > 0; --i)
+            {
+                FrameRecorder.CursorPos = to();
                 B9PanelOff();
                 yield return null;
             }
+        }
+
+        // A point inside a rect, off its centre by up to a fifth of its size (at most 6 px across, 3 down), picked
+        // once: where this click lands on it.
+        internal static Vector2 Aim(Rect r) =>
+            r.center + new Vector2(Rand(-1f, 1f) * Mathf.Min(0.2f * r.width, 6f), Rand(-1f, 1f) * Mathf.Min(0.2f * r.height, 3f));
+
+        // A UI element's rect in GUI coordinates (y down).
+        internal static Rect GuiRect(RectTransform rt)
+        {
+            var c = new Vector3[4];
+            rt.GetWorldCorners(c);   // bottom-left, top-left, top-right, bottom-right
+            Camera ui = UIMasterController.Instance.uiCamera;
+            Vector2 a = RectTransformUtility.WorldToScreenPoint(ui, c[0]), b = RectTransformUtility.WorldToScreenPoint(ui, c[2]);
+            return Rect.MinMaxRect(a.x, Screen.height - b.y, b.x, Screen.height - a.y);
+        }
+
+        // A spot on a UI element, followed as it moves (the same spot on it each frame; where it was, once it's gone).
+        internal static Func<Vector2> AimAt(RectTransform rt)
+        {
+            float fx = Rand(-0.2f, 0.2f), fy = Rand(-0.2f, 0.2f);
+            Vector2 last = FrameRecorder.CursorPos;
+            return () =>
+            {
+                if (rt == null) return last;
+                Rect r = GuiRect(rt);
+                return last = r.center + new Vector2(fx * Mathf.Min(r.width, 30f), fy * Mathf.Min(r.height, 15f));
+            };
         }
 
         // The cursor onto the IMGUI control `which` in window `win` (rects the harness's IMGUI patch records), pressed,
@@ -225,7 +310,12 @@ namespace CustomProceduralParts.Showcase
                 r = Imgui.FindWindow(win)?.Controls.FirstOrDefault(which)?.ScreenRect;
                 if (r == null) yield return null;
             }
-            if (r != null) yield return MoveCursor(() => r.Value.center, 20);
+            if (r != null)
+            {
+                Vector2 at = Aim(r.Value);
+                yield return MoveCursor(() => at, 20);
+            }
+            else Debug.LogWarning($"[Showcase] {win}: no such control on screen; clicked where the cursor was");
             FrameRecorder.CursorPressed = true;
             yield return Frames(5, null);
             act();
@@ -242,11 +332,12 @@ namespace CustomProceduralParts.Showcase
             b = Paw.FindButtonItem(part, label);   // the PAW rebuilds its items now and then: the one found above may be gone
             if (b != null)
             {
-                var rt = (RectTransform)b.transform;
-                Vector3 sp = RectTransformUtility.WorldToScreenPoint(UIMasterController.Instance.uiCamera, rt.TransformPoint(rt.rect.center));
-                Vector2 gui = new Vector2(sp.x, Screen.height - sp.y);
-                yield return MoveCursor(() => gui, 26);
+                // on the button itself (its label runs past it, across the item)
+                RectTransform rt = b.button != null ? (RectTransform)b.button.transform : (RectTransform)b.transform;
+                Vector2 at = Aim(GuiRect(rt));
+                yield return MoveCursor(() => at, 26);
             }
+            else Debug.LogWarning($"[Showcase] PAW button {label}: not shown; clicked where the cursor was");
             FrameRecorder.CursorPressed = true;
             yield return Frames(3, null);
             act();
@@ -293,10 +384,11 @@ namespace CustomProceduralParts.Showcase
             FrameRecorder.CursorPressed = true;
             yield return Frames(5, null);
             ed._drag = i;
-            n = Quick(n);
+            n = DragFrames(n);
+            Stroke st = Stroke.Random();
             for (int k = 1; k <= n; k++)
             {
-                Vector2 raw = Vector2.Lerp(from, to, Smooth((float)k / n));
+                Vector2 raw = Vector2.Lerp(from, to, st.At((float)k / n));
                 FrameRecorder.CursorPos = OnPlot(ed, raw);
                 ed.MoveVertex(i, ed.Place(raw));
                 yield return null;

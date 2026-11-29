@@ -29,6 +29,7 @@
 
     <ItemGroup>
         <KspMod Include="ProceduralParts" />
+        <KspMod Include="Harmony2" />
         <KspOverlay Include="$(PPGameData)" />
         <KspMod Include="..\..\GameData\CustomProceduralParts" />
     </ItemGroup>

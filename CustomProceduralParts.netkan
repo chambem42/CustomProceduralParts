@@ -17,3 +17,5 @@ depends:
   - name: ProceduralParts
     min_version: v2.8.0.0
   - name: ModuleManager
+  # surface attachment onto a Spine with the editor's angle snap on (SpineAttachSnap)
+  - name: Harmony2

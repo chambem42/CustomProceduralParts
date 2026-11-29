@@ -130,7 +130,7 @@ namespace CustomProceduralParts
             _last = now;
         }
 
-        // Forget the run (an undo, a redo, the editor gone).
+        // Forget the run (the editor gone).
         private static void Reset()
         {
             _owner = null;
@@ -162,25 +162,12 @@ namespace CustomProceduralParts
             if (el.GetComponent<Watcher>() == null) el.gameObject.AddComponent<Watcher>();
         }
 
-        // Lives on the editor: saves a paused run (stock), forgets the run on undo / redo, and lets go of it all
-        // when the editor goes.
+        // Lives on the editor: saves a paused run (stock), and lets go of it all when the editor goes. An undo or
+        // redo needs nothing here: it leaves the undo level short of the list (Continues and Flush check), or
+        // rebuilds the ship, so the run's owner is gone.
         private class Watcher : MonoBehaviour
         {
-            private void OnEnable()
-            {
-                GameEvents.onEditorUndo.Add(OnRestore);
-                GameEvents.onEditorRedo.Add(OnRestore);
-            }
-
-            private void OnDisable()
-            {
-                GameEvents.onEditorUndo.Remove(OnRestore);
-                GameEvents.onEditorRedo.Remove(OnRestore);
-            }
-
             private void OnDestroy() => Reset();
-
-            private static void OnRestore(ShipConstruct _) => Reset();
 
             // a frame with no repeat: the run has paused (a slider held still, between taps)
             private void LateUpdate()

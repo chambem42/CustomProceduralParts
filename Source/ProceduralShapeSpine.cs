@@ -979,8 +979,9 @@ namespace CustomProceduralParts
                     float t = (float)s / k;
                     float h = SlopeBlend(slope, t);
                     float w = WaistFactor(slope, t);
-                    float rH = Mathf.Lerp(aH, bH, h) * w;
-                    float rV = Mathf.Lerp(aV, bV, h) * w;
+                    // each radius its own way (one can grow while the other shrinks); offsets and tilt on h
+                    float rH = SlopeRadius(slope, aH, bH, t) * w;
+                    float rV = SlopeRadius(slope, aV, bV, t) * w;
                     rings.Add(new Ring
                     {
                         y = Mathf.Lerp(aY, bY, t),
@@ -1078,15 +1079,25 @@ namespace CustomProceduralParts
             return o;
         }
 
-        // Radius blend across a segment, t in [0,1]. Maps the straight 0..1 chord into a curve.
+        // Blend across a segment, t in [0,1]: how far from the lower node's value to the upper's. Maps the straight
+        // 0..1 chord into a curve: late (t^2) or early (t(2 - t)).
         private static float SlopeBlend(SpineSlope slope, float t)
         {
             switch (slope)
             {
-                case SpineSlope.Concave: return t * t;            // caves inward (below the chord)
-                case SpineSlope.Convex: return t * (2f - t);      // bulges outward (above the chord)
+                case SpineSlope.Concave: return t * t;
+                case SpineSlope.Convex: return t * (2f - t);
                 default: return t;                                 // Linear / Waisted use the chord
             }
+        }
+
+        // A radius from a to b across a segment. Concave caves inward (under the chord), Convex bulges outward
+        // (over it), whichever way the radius runs: a growing radius changes late to cave in, a shrinking one early.
+        private static float SlopeRadius(SpineSlope slope, float a, float b, float t)
+        {
+            if (b < a && (slope == SpineSlope.Concave || slope == SpineSlope.Convex))
+                slope = slope == SpineSlope.Concave ? SpineSlope.Convex : SpineSlope.Concave;
+            return Mathf.Lerp(a, b, SlopeBlend(slope, t));
         }
 
         // Multiplicative pinch for the waisted profile (narrow in the middle), 1 otherwise.
