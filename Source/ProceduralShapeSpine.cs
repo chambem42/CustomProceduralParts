@@ -163,8 +163,9 @@ namespace CustomProceduralParts
             UI_FloatEdit(scene = UI_Scene.Editor, minValue = -60f, maxValue = 60f, incrementLarge = 15f, incrementSmall = 5f, incrementSlide = 0.1f, sigFigs = 1, affectSymCounterparts = UI_Scene.None)]
         public float nodeTiltH = 0f;
 
-        [KSPField(isPersistant = false, guiActiveEditor = true, guiName = "Node position", guiFormat = "F3", groupName = ProceduralPart.PAWGroupName),
-            UI_FloatEdit(scene = UI_Scene.Editor, minValue = 0f, maxValue = 1f, incrementLarge = 0.25f, incrementSmall = 0.05f, incrementSlide = SliderPrecision, sigFigs = 3, affectSymCounterparts = UI_Scene.None)]
+        // (5 figures: nodes a small share of a long hull apart, SpineSettings.MinNodeGap, still read and set apart)
+        [KSPField(isPersistant = false, guiActiveEditor = true, guiName = "Node position", guiFormat = "F5", groupName = ProceduralPart.PAWGroupName),
+            UI_FloatEdit(scene = UI_Scene.Editor, minValue = 0f, maxValue = 1f, incrementLarge = 0.25f, incrementSmall = 0.05f, incrementSlide = SliderPrecision, sigFigs = 5, affectSymCounterparts = UI_Scene.None)]
         public float nodePos = 0.5f;
 
         [KSPField(isPersistant = false, guiActiveEditor = true, guiName = "Slope above", groupName = ProceduralPart.PAWGroupName),
@@ -197,7 +198,7 @@ namespace CustomProceduralParts
             SpineNode cur = nodes[i];
             float bound = inFront ? ((i < nodes.Count - 1) ? nodes[i + 1].position : 1f)
                                   : ((i > 0) ? nodes[i - 1].position : 0f);
-            if (Mathf.Abs(bound - cur.position) < 0.02f)
+            if (Mathf.Abs(bound - cur.position) < 2f * SpineSettings.NodeGap)   // (the new node half way: a gap each side)
             {
                 ScreenMessages.PostScreenMessage($"No room to add a node {(inFront ? "in front" : "behind")}.", 4f, ScreenMessageStyle.UPPER_CENTER);
                 return;
@@ -1275,6 +1276,82 @@ namespace CustomProceduralParts
 
         private Loft _built;
 
+        // A part whose attach joint breaks in its vessel's first frames (Vessel.IgnoreCollisionsFrames) loses the joint
+        // and nothing else: KSP's PartJoint.OnJointBreak returns before logging it or decoupling the part, which stays on
+        // the vessel, loose, for the flight. A heavy hull launched onto the runway comes down on what hangs lowest under
+        // it (a ship's sonar dome, a Spine on its hull: its joint broke under the ship's weight, unlogged, and it fell
+        // off). For a while after the start (MendSteps physics steps) this part's joint and its children's are watched:
+        // one gone is made again with the part put back where it was built (orgPos, orgRot: from the root), held
+        // unbreakable till the watch ends, then left to the game's settings (the unbreakable-joints cheat).
+        private const int MendSteps = 500;   // 10 s at the default 50 Hz
+
+        // (every procedural part carries a Spine module, Spine.cfg: only the part's chosen shape acts. Before Start PP
+        // hasn't set CurrentShape yet: its saved shapeName, the shapes' displayName)
+        private bool IsChosenShape => PPart != null && (PPart.CurrentShape != null ? PPart.CurrentShape == this : PPart.shapeName == displayName);
+
+        public override void OnStartFinished(StartState state)
+        {
+            base.OnStartFinished(state);
+            if (HighLogic.LoadedSceneIsFlight && IsChosenShape) StartCoroutine(MendAttachJoints());
+        }
+
+        private System.Collections.IEnumerator MendAttachJoints()
+        {
+            var fixedWait = new WaitForFixedUpdate();
+            var held = new List<Part>();
+            for (int step = 0; step < MendSteps; step++)
+            {
+                yield return fixedWait;
+                if (part == null || part.vessel == null) yield break;
+                foreach (Part p in part.children.Concat(part.parent != null ? new[] { part } : new Part[0]).ToList())
+                {
+                    PartJoint j = p.attachJoint;
+                    if (p.parent == null || p.vessel == null || j == null || j.Joint != null) continue;
+                    if (p.physicalSignificance != Part.PhysicalSignificance.FULL || p.rb == null) continue;
+                    Rigidbody to = p.parent.Rigidbody;
+                    if (to == null || to == p.rb) continue;
+                    Transform root = p.vessel.rootPart.transform;
+                    p.transform.SetPositionAndRotation(root.TransformPoint(p.orgPos), root.rotation * p.orgRot);
+                    p.rb.position = p.transform.position;
+                    p.rb.rotation = p.transform.rotation;
+                    p.rb.velocity = to.GetPointVelocity(p.transform.position);
+                    p.rb.angularVelocity = to.angularVelocity;
+                    p.CreateAttachJoint(p.attachMode);
+                    if (p.attachJoint == null || p.attachJoint.Joint == null) continue;
+                    p.attachJoint.SetUnbreakable(true, p.rigidAttachment);
+                    if (!held.Contains(p)) held.Add(p);
+                    Debug.Log($"{ModTag} {p.partInfo.title}: its joint to {p.parent.partInfo.title} was lost as the vessel came in " +
+                              $"(step {step}); put back where it was built and joined again");
+                }
+            }
+            foreach (Part p in held)
+                if (p != null && p.attachJoint != null && p.attachJoint.Joint != null)
+                    p.attachJoint.SetUnbreakable(CheatOptions.UnbreakableJoints, p.rigidAttachment);
+        }
+
+        // KSP puts a launched ship on the ground (ShipConstruction.PutShipToGround) by its parts' colliders' lowest point
+        // before they Start, when a Spine's are still the prefab's (a cylinder about the part's middle): a hull reaching
+        // further down spawned partly in the runway. KSP asks each part after (OnPutToGround): the lowest point of the
+        // skin the nodes make, in the world, lowers the query's.
+        public void OnPutToGround(PartHeightQuery q)
+        {
+            try
+            {
+                if (q == null || nodes == null || nodes.Count < 2 || !IsChosenShape) return;
+                List<Ring> rings = BuildRings(new List<int>());
+                float low = float.MaxValue;
+                Transform t = part.transform;
+                foreach (Ring r in rings)
+                    for (int j = 0; j < r.outline.Length; j++)
+                        low = Mathf.Min(low, t.TransformPoint(RingV(r, j)).y);
+                if (low == float.MaxValue) return;
+                q.lowestPoint = Mathf.Min(q.lowestPoint, low);
+                q.lowestOnParts[part] = q.lowestOnParts.TryGetValue(part, out float was) ? Mathf.Min(was, low) : low;
+                Debug.Log($"{ModTag} OnPutToGround: the skin's lowest {low:F2} (the ship's now {q.lowestPoint:F2})");
+            }
+            catch (Exception e) { Debug.LogError($"{ModTag} OnPutToGround: {e}"); }
+        }
+
         private Loft BuildLoft()
         {
             var seg = new List<int>();
@@ -1676,7 +1753,38 @@ namespace CustomProceduralParts
             if (_rebuilding) return;
             if (Equals(f.GetValue(this), obj)) return;
             if (nodes.Count == 0) return;
+            if (IsStepSnapOfNode(f)) return;
             Undoable(f, obj, () => ApplyNodeField(f, obj));
+        }
+
+        // Selecting a node fills the node fields with its values, and KSP's float edit snaps each to its slider step
+        // (0.001), which comes back here as an edit: a node merely clicked moved a hair (a position 0.839496 -> 0.839,
+        // 7 cm on a 150 m hull, nodes the script put in line with another part's no longer). A new value within half a
+        // step of the node's own is taken for that snap and leaves the node as it is (a nudge of less than half a step
+        // from an unrounded value is lost with it; the next one isn't).
+        private bool IsStepSnapOfNode(BaseField f)
+        {
+            if (!(f.uiControlEditor is UI_FloatEdit e) || e.incrementSlide <= 0f) return false;
+            if (!(f.GetValue(this) is float v)) return false;
+            float cur = NodeFieldValue(f.name, nodes[SelIndex]);
+            if (float.IsNaN(cur)) return false;
+            return Mathf.Abs(v - cur) <= 0.5f * e.incrementSlide * (1f + 1e-3f);
+        }
+
+        // The node's value a node field shows (NaN: not one of the float fields)
+        private static float NodeFieldValue(string field, SpineNode n)
+        {
+            switch (field)
+            {
+                case nameof(nodePos): return n.position;
+                case nameof(nodeWidth): return n.sizeH;
+                case nameof(nodeHeight): return n.sizeV;
+                case nameof(nodeTiltV): return n.tiltV;
+                case nameof(nodeTiltH): return n.tiltH;
+                case nameof(nodeOffsetV): return n.offsetV;
+                case nameof(nodeOffsetH): return n.offsetH;
+                default: return float.NaN;
+            }
         }
 
         private void ApplyNodeField(BaseField f, object obj)
@@ -1701,11 +1809,11 @@ namespace CustomProceduralParts
                         MonoUtilities.RefreshPartContextWindow(part);
                         break;
                     case nameof(nodePos):
-                        // Position is clamped strictly between the neighbours; end nodes are pinned.
+                        // Position is clamped strictly between the neighbours (SpineSettings.NodeGap from each); end nodes are pinned.
                         if (!IsEndNode(SelIndex))
                         {
-                            float loPos = (SelIndex > 0) ? nodes[SelIndex - 1].position + 0.01f : 0f;
-                            float hiPos = (SelIndex < nodes.Count - 1) ? nodes[SelIndex + 1].position - 0.01f : 1f;
+                            float loPos = (SelIndex > 0) ? nodes[SelIndex - 1].position + SpineSettings.NodeGap : 0f;
+                            float hiPos = (SelIndex < nodes.Count - 1) ? nodes[SelIndex + 1].position - SpineSettings.NodeGap : 1f;
                             if (loPos > hiPos) loPos = hiPos = 0.5f * (loPos + hiPos);
                             n.position = Mathf.Clamp(nodePos, loPos, hiPos);
                         }
@@ -1967,8 +2075,8 @@ namespace CustomProceduralParts
             if (!IsEndNode(i))
             {
                 pos = rawP + _grabDeltaP;
-                float lo = (i > 0) ? nodes[i - 1].position + 0.01f : 0f;
-                float hi = (i < nodes.Count - 1) ? nodes[i + 1].position - 0.01f : 1f;
+                float lo = (i > 0) ? nodes[i - 1].position + SpineSettings.NodeGap : 0f;
+                float hi = (i < nodes.Count - 1) ? nodes[i + 1].position - SpineSettings.NodeGap : 1f;
                 if (lo > hi) lo = hi = 0.5f * (lo + hi);
                 pos = Mathf.Clamp(pos, lo, hi);
             }
@@ -1996,8 +2104,11 @@ namespace CustomProceduralParts
                 {
                     SetInputLock(true);
                     Ray ray = cam.ScreenPointToRay(Input.mousePosition);
-                    if (_dragAxis == 1) DragNodeHorizontal(_dragIndex, ray);
-                    else DragNodeVertical(_dragIndex, ray);
+                    if (DragLive())
+                    {
+                        if (_dragAxis == 1) DragNodeHorizontal(_dragIndex, ray);
+                        else DragNodeVertical(_dragIndex, ray);
+                    }
                 }
                 else
                 {
@@ -2017,7 +2128,7 @@ namespace CustomProceduralParts
                 if (Input.GetMouseButton(0))
                 {
                     SetInputLock(true);
-                    DragTip(_tipDragIndex, _tipSide, cam.ScreenPointToRay(Input.mousePosition));
+                    if (DragLive()) DragTip(_tipDragIndex, _tipSide, cam.ScreenPointToRay(Input.mousePosition));
                 }
                 else
                 {
@@ -2158,6 +2269,20 @@ namespace CustomProceduralParts
         {
             _dragMoved = false;
             _dragPre = SpineUndo.Before(this, null);
+            _pressMouse = Input.mousePosition;
+            _dragLive = false;
+        }
+
+        // A press on a handle changes nothing till the mouse has moved DragStartPx from where it went down: a click
+        // (to select, or that slips a pixel) used to move the node a hair, the grab point's ray against its own.
+        private const float DragStartPx = 3f;
+        private Vector2 _pressMouse;
+        private bool _dragLive;
+
+        private bool DragLive()
+        {
+            if (!_dragLive && ((Vector2)Input.mousePosition - _pressMouse).sqrMagnitude >= DragStartPx * DragStartPx) _dragLive = true;
+            return _dragLive;
         }
 
         private void EndDragUndo()
@@ -2895,8 +3020,11 @@ namespace CustomProceduralParts
             if (corners.Count >= ColliderSides)
                 return ThinByArea(rings, corners);
 
-            // each stretch (corner i to i+1, wrapping) its share of the rest: one at a time to the stretch whose
-            // spacing would stay the widest (its length over its points + 1), while it has outline points left
+            // each stretch (corner i to i+1, wrapping) its share of the rest: to the stretch whose spacing would stay
+            // the widest (its length over its points + 1), while it has outline points left. Stretches tied for it (a
+            // symmetric section's mirrored sides) get theirs together, or, too few left for all, none of them and no
+            // more: one side a point more than its twin put its points at other heights, a lopsided collider (a
+            // ship's 0.75 m short of its hull at the waterline on one side, listing it 6 deg in FAR's water)
             int nc = corners.Count;
             var length = new float[nc];
             var room = new int[nc];
@@ -2907,13 +3035,26 @@ namespace CustomProceduralParts
                 length[i] = s[b % n] + (b >= n ? 1f : 0f) - s[a];
                 room[i] = b - a - 1;
             }
-            for (int left = ColliderSides - nc; left > 0; left--)
+            var closed = new bool[nc];
+            var tied = new List<int>(nc);
+            for (int left = ColliderSides - nc; left > 0;)
             {
-                int best = -1;
+                float bestW = -1f;
                 for (int i = 0; i < nc; i++)
-                    if (given[i] < room[i] && (best < 0 || length[i] / (given[i] + 1) > length[best] / (given[best] + 1) + 1e-6f))
-                        best = i;
-                given[best]++;
+                    if (!closed[i] && given[i] < room[i])
+                        bestW = Mathf.Max(bestW, length[i] / (given[i] + 1));
+                if (bestW < 0f) break;
+                tied.Clear();
+                for (int i = 0; i < nc; i++)
+                    if (!closed[i] && given[i] < room[i] && length[i] / (given[i] + 1) >= bestW * (1f - 1e-4f))
+                        tied.Add(i);
+                if (tied.Count > left)
+                {
+                    foreach (int i in tied) closed[i] = true;
+                    continue;
+                }
+                foreach (int i in tied) given[i]++;
+                left -= tied.Count;
             }
 
             var idx = new List<int>(ColliderSides);

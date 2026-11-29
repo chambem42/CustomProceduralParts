@@ -29,6 +29,7 @@ namespace CustomProceduralParts
         private const float SoftTurnDeg = 0.5f; // below this a vertex is on a straight run and needn't be a ring point
         private const float SameCountSlack = 3f;      // vertex-to-vertex kept unless the warp costs a third as much
         private const float SnapReach = 0.5f;   // a ring point snaps onto a node's vertex within this many ring spacings
+        private const float MirrorTol = 1e-3f;  // a section is its own mirror image to within this (the unit box)
 
         // One node's outline: a closed CCW polygon in the unit box, and which of its vertices are real ones (a
         // custom's vertices; a built-in's samples are only its corners).
@@ -106,11 +107,11 @@ namespace CustomProceduralParts
             targets.Sort((a, b) => Frac(a.u - u0 + 1e-6f).CompareTo(Frac(b.u - u0 + 1e-6f)));
 
             // 4. each node's ring: its outline at the targets' fractions, on its own vertex where it has one
-            var rings = new Vector2[k][];
+            var frs = new float[k][];
             for (int i = 0; i < k; i++)
             {
                 Outline o = outlines[i];
-                var fr = new float[n];
+                var fr = frs[i] = new float[n];
                 float prev = float.NegativeInfinity;
                 for (int j = 0; j < n; j++)
                 {
@@ -126,11 +127,80 @@ namespace CustomProceduralParts
                     if (x <= prev) x = prev + 1e-4f;
                     fr[j] = prev = x;
                 }
+            }
+            Symmetrize(outlines, frs, n);
+            var rings = new Vector2[k][];
+            for (int i = 0; i < k; i++)
+            {
                 var ring = new Vector2[n];
-                for (int j = 0; j < n; j++) ring[j] = o.At(fr[j]);
+                for (int j = 0; j < n; j++) ring[j] = outlines[i].At(frs[i][j]);
                 rings[i] = ring;
             }
             return rings;
+        }
+
+        // 5. sections that are each their own mirror image about x = 0 (a ship's hull, a fuselage's) get rings that are
+        // too: the steps above pair features one by one and can drop or spread points differently on the two sides,
+        // and the skin then leans to one side (a hull pushed sideways by its own water). Ring point j's mirror is ring
+        // point (a - j) mod n, the same a on every node (the one that pairs them best), so the morph between nodes
+        // still takes point k to point k; each pair becomes one point and its mirror, on a node's own vertex where
+        // either of the two was. A node not symmetric, or whose points would come out of order, keeps its own.
+        private static void Symmetrize(Outline[] outlines, float[][] frs, int n)
+        {
+            int k = outlines.Length;
+            var centre = new float[k];
+            var sym = new bool[k];
+            bool any = false;
+            for (int i = 0; i < k; i++) any |= sym[i] = outlines[i].MirrorCentre(out centre[i]);
+            if (!any || n < 4) return;
+            float Mirror(int i, float x) => Frac(2f * centre[i] - x);
+
+            int best = -1;
+            double bestCost = double.MaxValue;
+            for (int a = 0; a < n; a++)
+            {
+                double cost = 0;
+                for (int i = 0; i < k && cost < bestCost; i++)
+                {
+                    if (!sym[i]) continue;
+                    for (int j = 0; j < n; j++)
+                        cost += Mathf.Abs(Wrap(Mirror(i, Frac(frs[i][j])) - Frac(frs[i][((a - j) % n + n) % n])));
+                }
+                if (cost < bestCost) { bestCost = cost; best = a; }
+            }
+
+            for (int i = 0; i < k; i++)
+            {
+                if (!sym[i]) continue;
+                Outline o = outlines[i];
+                var g = new float[n];
+                for (int j = 0; j < n; j++)
+                {
+                    int s = ((best - j) % n + n) % n;
+                    if (s < j) continue;
+                    float x1 = Frac(frs[i][j]), x2 = Mirror(i, Frac(frs[i][s]));
+                    if (s == j)
+                    {
+                        // its own mirror: onto the nearer of the two crossings of the centreline
+                        float c0 = Frac(centre[i]), c1 = Frac(centre[i] + 0.5f);
+                        g[j] = Mathf.Abs(Wrap(x1 - c0)) <= Mathf.Abs(Wrap(x1 - c1)) ? c0 : c1;
+                        continue;
+                    }
+                    float x = o.OnVertex(x1) ? x1 : o.OnVertex(x2) ? x2 : Frac(x1 + Wrap(x2 - x1) * 0.5f);
+                    g[j] = x;
+                    g[s] = Mirror(i, x);
+                }
+                // in order around from ring point 0, inside one turn
+                var u = new float[n];
+                u[0] = g[0];
+                bool ok = true;
+                for (int j = 1; j < n && ok; j++)
+                {
+                    u[j] = u[j - 1] + Frac(g[j] - g[j - 1]);
+                    ok = u[j] > u[j - 1] + 1e-6f && u[j] < u[0] + 1f;
+                }
+                if (ok) frs[i] = u;
+            }
         }
 
         // ---------------------------------------------------------------------------------------------------------
@@ -200,6 +270,61 @@ namespace CustomProceduralParts
                 float len = cum[e + 1] - cum[e];
                 float t = len > 1e-9f ? (x - cum[e]) / len : 0f;
                 return Vector2.Lerp(poly[e], poly[(e + 1) % V], Mathf.Clamp01(t));
+            }
+
+            public bool OnVertex(float x)
+            {
+                for (int v = 0; v < vFrac.Length; v++)
+                    if (Mathf.Abs(Wrap(x - vFrac[v])) < 1e-5f) return true;
+                return false;
+            }
+
+            // Whether the outline is its own mirror image about x = 0 (every vertex's mirror on it, within MirrorTol of
+            // the unit box), and if so the perimeter fraction where it crosses the centreline at its top: the mirror
+            // of fraction x is then 2 centre - x
+            public bool MirrorCentre(out float centre)
+            {
+                centre = 0f;
+                int V = poly.Length;
+                if (V < 3) return false;
+                foreach (Vector2 p in poly)
+                {
+                    var q = new Vector2(-p.x, p.y);
+                    float d = float.MaxValue;
+                    for (int e = 0; e < V && d > MirrorTol; e++) d = Mathf.Min(d, SegDist(q, poly[e], poly[(e + 1) % V]));
+                    if (d > MirrorTol) return false;
+                }
+                float yTop = float.NegativeInfinity;
+                bool found = false;
+                for (int e = 0; e < V; e++)
+                {
+                    Vector2 a = poly[e], b = poly[(e + 1) % V];
+                    if (a.x * b.x > 0f || (Mathf.Abs(a.x) < 1e-7f && Mathf.Abs(b.x) < 1e-7f)) continue;
+                    float t = Mathf.Abs(a.x - b.x) > 1e-9f ? Mathf.Clamp01(a.x / (a.x - b.x)) : 0f;
+                    float y = Mathf.Lerp(a.y, b.y, t);
+                    if (y > yTop)
+                    {
+                        yTop = y;
+                        centre = cum[e] + t * (cum[e + 1] - cum[e]);
+                        found = true;
+                    }
+                }
+                if (!found) return false;
+                // (the halves the same length: a point a quarter round from the top and its mirror image agree)
+                for (int m = 1; m < 8; m++)
+                {
+                    float x = centre + m / 16f;
+                    Vector2 p = At(x), q = At(2f * centre - x);
+                    if ((new Vector2(-p.x, p.y) - q).magnitude > 4f * MirrorTol) return false;
+                }
+                return true;
+            }
+
+            private static float SegDist(Vector2 p, Vector2 a, Vector2 b)
+            {
+                Vector2 ab = b - a;
+                float t = ab.sqrMagnitude > 1e-12f ? Mathf.Clamp01(Vector2.Dot(p - a, ab) / ab.sqrMagnitude) : 0f;
+                return (p - (a + ab * t)).magnitude;
             }
 
             private Vector2 DirAt(float x)
