@@ -1442,6 +1442,10 @@ namespace CustomProceduralParts.KspTests
             System.Reflection.FieldInfo offset = typeof(EditorLogic).GetField("srfAttachCursorOffset", flags);
             System.Type attT = typeof(EditorLogic).Assembly.GetType("Attachment");
             Assert.True(check != null && offset != null && attT != null, "EditorLogic.checkAttach, srfAttachCursorOffset, Attachment");
+            // checkAttach aims through Input.mousePosition, which a player with no cursor (Linux batchmode) gives as infinite
+            Vector3 mouse = Input.mousePosition;
+            Assert.SkipUnless(!float.IsInfinity(mouse.x) && !float.IsInfinity(mouse.y) && !float.IsNaN(mouse.x) && !float.IsNaN(mouse.y),
+                              $"no cursor to aim the editor with (Input.mousePosition {mouse})");
 
             AvailablePart ap = PartLoader.getPartInfoByName("seatExternalCmd");
             Part seat = Object.Instantiate(ap.partPrefab);
@@ -1455,7 +1459,6 @@ namespace CustomProceduralParts.KspTests
             var fails = new List<string>();
             int tried = 0, onHull = 0, notSrf = 0;
             string firstMiss = null;
-            Vector3 mouse = Input.mousePosition;
             float worstD = 0f, worstA = 0f, stockD = 0f;
             try
             {
