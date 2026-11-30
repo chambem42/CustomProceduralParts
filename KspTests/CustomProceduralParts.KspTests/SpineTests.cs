@@ -1453,7 +1453,9 @@ namespace CustomProceduralParts.KspTests
             bool snapWas = GameSettings.VAB_USE_ANGLE_SNAP;
             Vector3 offsetWas = (Vector3)offset.GetValue(ed);
             var fails = new List<string>();
-            int tried = 0;
+            int tried = 0, onHull = 0, notSrf = 0;
+            string firstMiss = null;
+            Vector3 mouse = Input.mousePosition;
             float worstD = 0f, worstA = 0f, stockD = 0f;
             try
             {
@@ -1473,21 +1475,27 @@ namespace CustomProceduralParts.KspTests
                         if (!Physics.Raycast(cam.ScreenPointToRay(screen), out RaycastHit h, 1000f, LayerUtil.DefaultEquivalent) ||
                             FlightGlobals.GetPartUpwardsCached(h.collider.gameObject) != hull)
                             continue;
+                        onHull++;
                         // the editor reads the cursor as Input.mousePosition - srfAttachCursorOffset
-                        offset.SetValue(ed, Input.mousePosition - screen);
+                        offset.SetValue(ed, mouse - screen);
                         (Vector3 node, Vector3 outward)? Place(bool snap)
                         {
                             GameSettings.VAB_USE_ANGLE_SNAP = snap;
                             object att = check.Invoke(ed, new object[] { seat });
-                            if ((AttachModes)attT.GetField("mode").GetValue(att) != AttachModes.SRF_ATTACH || (Part)attT.GetField("potentialParent").GetValue(att) != hull)
+                            var mode = (AttachModes)attT.GetField("mode").GetValue(att);
+                            var parent = (Part)attT.GetField("potentialParent").GetValue(att);
+                            if (mode != AttachModes.SRF_ATTACH || parent != hull)
+                            {
+                                firstMiss = firstMiss ?? $"{mode}, parent {(parent != null ? parent.name : "none")}";
                                 return null;
+                            }
                             var pos = (Vector3)attT.GetField("position").GetValue(att);
                             var rot = (Quaternion)attT.GetField("rotation").GetValue(att);
                             return (pos + rot * seat.attRotation * seat.srfAttachNode.position, rot * seat.attRotation * seat.srfAttachNode.orientation);
                         }
                         var free = Place(false);
                         var snapped = Place(true);
-                        if (free == null || snapped == null) continue;
+                        if (free == null || snapped == null) { notSrf++; continue; }
                         tried++;
                         float d = (snapped.Value.node - h.point).magnitude, a = Vector3.Angle(snapped.Value.outward, h.normal);
                         stockD = Mathf.Max(stockD, (free.Value.node - h.point).magnitude);
@@ -1506,8 +1514,10 @@ namespace CustomProceduralParts.KspTests
                 offset.SetValue(ed, offsetWas);
                 Object.Destroy(seat.gameObject);
             }
+            ctx.Record("cursor", $"mouse {mouse}, screen {Screen.width}x{Screen.height}, camera {cam.pixelWidth}x{cam.pixelHeight}; " +
+                                 $"{onHull} rays on the hull, {notSrf} not surface-attached ({firstMiss ?? "-"})");
             ctx.Record("spots", $"{tried} on the hull; snapped worst {worstD:F3} m from the cursor's spot, {worstA:F1} deg off its face; snap off worst {stockD:F3} m");
-            Assert.True(tried >= 20, $"the cursor finds the hull ({tried} spots)");
+            Assert.True(tried >= 20, $"the cursor finds the hull ({tried} spots; {onHull} rays on it, {notSrf} not surface-attached: {firstMiss ?? "-"}; mouse {mouse})");
             Assert.True(fails.Count == 0, $"{fails.Count} of {tried} snapped placements off the cursor's spot: " + string.Join("; ", fails.Take(8)));
         }
 
