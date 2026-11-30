@@ -22,6 +22,26 @@ namespace CustomProceduralParts
         public static bool MirrorLR { get { EnsureLoaded(); return _mirrorLR; } }
         public static bool MirrorTB { get { EnsureLoaded(); return _mirrorTB; } }
 
+        // The least space the editor keeps between neighbouring nodes (the position slider, the handles' drag, Add
+        // node), a share of the part's length. 1% was fixed: 1.5 m on a 150 m hull, where a script-made hull's
+        // nodes may be centimetres apart and then couldn't be moved. 0: none (a hair, NodeGapFloor, still kept).
+        public static readonly float[] NodeGapChoices = { 0.01f, 0.001f, 0.0001f, 0f };
+        public const float NodeGapFloor = 1e-6f;
+        private static float _minNodeGap = 0.01f;
+        public static float MinNodeGap { get { EnsureLoaded(); return _minNodeGap; } }
+        // the gap the clamps use
+        public static float NodeGap => Mathf.Max(MinNodeGap, NodeGapFloor);
+
+        public static void SetMinNodeGap(float gap)
+        {
+            EnsureLoaded();
+            gap = Mathf.Clamp(gap, 0f, 0.05f);
+            if (gap == _minNodeGap) return;
+            _minNodeGap = gap;
+            Version++;
+            Save();
+        }
+
         // Bumps on every change, for anything drawn from the options (the outlines).
         public static int Version { get; private set; }
 
@@ -44,6 +64,9 @@ namespace CustomProceduralParts
                 if (bool.TryParse(n.GetValue("showOutlines"), out bool outlines)) ShowOutlines = outlines;
                 if (bool.TryParse(n.GetValue("mirrorLeftRight"), out bool lr)) _mirrorLR = lr;
                 if (bool.TryParse(n.GetValue("mirrorTopBottom"), out bool tb)) _mirrorTB = tb;
+                if (float.TryParse(n.GetValue("minNodeGap"), System.Globalization.NumberStyles.Float,
+                                   System.Globalization.CultureInfo.InvariantCulture, out float gap))
+                    _minNodeGap = Mathf.Clamp(gap, 0f, 0.05f);
             }
             catch (Exception e) { Debug.LogError($"{ModTag} loading {FilePath}: {e}"); }
         }
@@ -79,6 +102,7 @@ namespace CustomProceduralParts
                 n.AddValue("showOutlines", ShowOutlines);
                 n.AddValue("mirrorLeftRight", _mirrorLR);
                 n.AddValue("mirrorTopBottom", _mirrorTB);
+                n.AddValue("minNodeGap", _minNodeGap.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
                 root.Save(FilePath);
             }

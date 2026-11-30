@@ -99,8 +99,9 @@ namespace CustomProceduralParts.KspTests
             ctx.Record("volume", s.Volume);
             // 6.68466 before the built-in Mk2's points were placed on its true outline (2026-11-06): its node and the
             // two segments blending into it grew; 6.85143 until fillets went (2026-11-17) and its Rectangle node's
-            // rounded top corners with them. Change this only on purpose, with the built-in geometry.
-            Assert.Near(7.05121, s.Volume, 1e-3, "volume");
+            // rounded top corners with them; 7.05121 until Convex bulged a narrowing radius too (2026-11-20: its Convex
+            // segment's width narrows). Change this only on purpose, with the built-in geometry.
+            Assert.Near(7.27018, s.Volume, 1e-3, "volume");
             yield break;
         }
 
@@ -937,6 +938,64 @@ namespace CustomProceduralParts.KspTests
             }
         }
 
+        // A V-keeled hull section, and the same hull with its keel cut flat (a narrow flat, a vertex in its middle on
+        // the centreline): where a second part meets the hull from below (the 5415's sonar dome)
+        private static readonly Vector2[] VeeHull =
+        {
+            new Vector2(0f, -1f), new Vector2(0.3f, -0.8f), new Vector2(0.7f, -0.4f), new Vector2(1f, 0.2f), new Vector2(1f, 1f),
+            new Vector2(-1f, 1f), new Vector2(-1f, 0.2f), new Vector2(-0.7f, -0.4f), new Vector2(-0.3f, -0.8f),
+        };
+        private static readonly Vector2[] FlatKeelHull =
+        {
+            new Vector2(0f, -1f), new Vector2(0.08f, -1f), new Vector2(0.3f, -0.8f), new Vector2(0.7f, -0.4f), new Vector2(1f, 0.2f),
+            new Vector2(1f, 1f), new Vector2(-1f, 1f), new Vector2(-1f, 0.2f), new Vector2(-0.7f, -0.4f), new Vector2(-0.3f, -0.8f),
+            new Vector2(-0.08f, -1f),
+        };
+
+        /// <summary>
+        /// A flat keel among V-keeled sections keeps its two corners, and every ring stays its own mirror image. Its
+        /// corners, close together, were one feature: one ring point kept one corner (the flat cut to a slope), which
+        /// the symmetric rings then put on the centreline (the flat a point, the 5415's hull where its dome meets it).
+        /// At 24 points a ring the mirror pairing, each pair onto whichever of its points was a vertex, put two pairs on
+        /// one vertex and gave up: the rings stayed lopsided.
+        /// </summary>
+        [UITest(Kind = "Check", StartsAt = StartState.Sph, Craft = "SpineTest")]
+        public static IEnumerator Editor_FlatKeelKeepsItsCorners(TestContext ctx)
+        {
+            ProceduralShapeSpine s = Spine();
+            var snap = new Snapshot(s);
+            int points0 = s.sectionPoints;
+            var fails = new List<string>();
+            try
+            {
+                yield return Use(s, "ZzVeeHull", VeeHull, i => i != 1);
+                yield return Use(s, "ZzFlatKeel", FlatKeelHull, i => i == 1);
+                foreach (int points in new[] { 24, 48 })
+                {
+                    s.sectionPoints = points;
+                    s.UpdateShape(true);
+                    yield return Wait.Frames(1);
+                    Vector2[][] units = s._alignUnits;
+                    Assert.NotNull(units, "a spine with custom sections is aligned");
+                    Vector2[] flat = units[1];
+                    bool corners = HasPoint(flat, new Vector2(-0.08f, -1f)) && HasPoint(flat, new Vector2(0.08f, -1f));
+                    float lopsided = units.Max(r => r.Max(p => r.Min(q => (q - new Vector2(-p.x, p.y)).magnitude)));
+                    string keel = string.Join(" ", flat.Where(p => p.y < -0.9f).OrderBy(p => p.x).Select(p => $"({p.x:F3},{p.y:F3})"));
+                    ctx.Record($"{points} points", $"flat keel {keel}; rings off their mirror images by {lopsided:F4} at most");
+                    if (!corners) fails.Add($"{points} points: the flat's corners not both ring points ({keel})");
+                    if (lopsided > 1e-3f) fails.Add($"{points} points: a ring {lopsided:F3} off its mirror image");
+                }
+                yield return Snap.Shot(ctx, "flat-keel");
+            }
+            finally
+            {
+                s.sectionPoints = points0;
+                snap.Restore();
+                Cleanup("ZzVeeHull", "ZzFlatKeel");
+            }
+            Assert.True(fails.Count == 0, string.Join("; ", fails));
+        }
+
         /// <summary>Neighbouring sections with the same vertex count pair vertex to vertex.</summary>
         [UITest(Kind = "Check", StartsAt = StartState.Sph, Craft = "SpineTest")]
         public static IEnumerator Editor_SameVertexCountPairsVertexToVertex(TestContext ctx)
@@ -1102,15 +1161,15 @@ namespace CustomProceduralParts.KspTests
                 ctx.Record("away", string.Join(" | ", which));
                 Assert.True(bad == 0, $"every tip normal faces its side's way ({bad} of {per} don't)");
 
-                // The demo's bow: a hull run narrowing (Concave) to a raised, forward-leaning wedge. Each vertex
-                // normal of the strip at the tip should lie close to the faces it shades, or the strip's two
-                // triangle halves light differently (a sawtooth along the stem).
+                // The demo's bow: a hull run narrowing (Convex: full to the stem) to a raised, forward-leaning
+                // wedge. Each vertex normal of the strip at the tip should lie close to the faces it shades, or the
+                // strip's two triangle halves light differently (a sawtooth along the stem).
                 var cases = new (string name, string section, float tilt, SpineSlope slope)[]
                 {
                     ("ellipse", "Ellipse", 0f, SpineSlope.Linear),
-                    ("ellipse lean", "Ellipse", 30f, SpineSlope.Concave),
-                    ("rect lean", "Rectangle", 30f, SpineSlope.Concave),
-                    ("mk3 lean", "Mk3", 30f, SpineSlope.Concave),
+                    ("ellipse lean", "Ellipse", 30f, SpineSlope.Convex),
+                    ("rect lean", "Rectangle", 30f, SpineSlope.Convex),
+                    ("mk3 lean", "Mk3", 30f, SpineSlope.Convex),
                 };
                 var fails = new List<string>();
                 foreach (var c in cases)
@@ -1420,6 +1479,107 @@ namespace CustomProceduralParts.KspTests
                 if (lean > 0.5f) fails.Add($"{name}: leaning {lean:F1} deg off the skin");
             }
             Assert.True(fails.Count == 0, "the barometer stays flat on the skin: " + string.Join("; ", fails));
+        }
+
+        /// <summary>
+        /// With the editor's angle snap on, a part surface-attached to a Spine goes where the cursor is, flat on the
+        /// face there, as with the snap off. (Stock snapping takes the parent for a body of revolution round its origin
+        /// and up axis: on the NACA hull, whose origin is on its deck, a seat landed off the skin, sunk half into the
+        /// hull or turned along it.) The editor's own checkAttach, the cursor aimed over a grid across the hull
+        /// through its cursor offset; an external command seat in hand.
+        /// </summary>
+        [UITest(Kind = "Check", StartsAt = StartState.Sph, Craft = "SpineHorizontal")]
+        public static IEnumerator Editor_AngleSnapAttachesWhereTheCursorIs(TestContext ctx)
+        {
+            ProceduralShapeSpine s = Spine();
+            Part hull = s.part;
+            EditorLogic ed = EditorLogic.fetch;
+            Camera cam = ed.editorCamera;
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            System.Reflection.MethodInfo check = typeof(EditorLogic).GetMethod("checkAttach", flags, null, new[] { typeof(Part) }, null);
+            System.Reflection.FieldInfo offset = typeof(EditorLogic).GetField("srfAttachCursorOffset", flags);
+            System.Type attT = typeof(EditorLogic).Assembly.GetType("Attachment");
+            Assert.True(check != null && offset != null && attT != null, "EditorLogic.checkAttach, srfAttachCursorOffset, Attachment");
+            // checkAttach aims through Input.mousePosition, which a player with no cursor (Linux batchmode) gives as infinite
+            Vector3 mouse = Input.mousePosition;
+            Assert.SkipUnless(!float.IsInfinity(mouse.x) && !float.IsInfinity(mouse.y) && !float.IsNaN(mouse.x) && !float.IsNaN(mouse.y),
+                              $"no cursor to aim the editor with (Input.mousePosition {mouse})");
+
+            AvailablePart ap = PartLoader.getPartInfoByName("seatExternalCmd");
+            Part seat = Object.Instantiate(ap.partPrefab);
+            seat.gameObject.SetActive(true);
+            seat.name = ap.name;
+            seat.transform.position = hull.transform.position + Vector3.up * 200f;   // out of the cursor's way
+            yield return Wait.Frames(2);
+
+            bool snapWas = GameSettings.VAB_USE_ANGLE_SNAP;
+            Vector3 offsetWas = (Vector3)offset.GetValue(ed);
+            var fails = new List<string>();
+            int tried = 0, onHull = 0, notSrf = 0;
+            string firstMiss = null;
+            float worstD = 0f, worstA = 0f, stockD = 0f;
+            try
+            {
+                // the hull's screen rectangle
+                Bounds b = hull.GetComponentsInChildren<Renderer>().Where(r => r.enabled).Select(r => r.bounds).Aggregate((x, y) => { x.Encapsulate(y); return x; });
+                Vector2 lo = new Vector2(float.MaxValue, float.MaxValue), hi = -lo;
+                for (int c = 0; c < 8; c++)
+                {
+                    Vector3 sp = cam.WorldToScreenPoint(b.center + Vector3.Scale(b.extents, new Vector3((c & 1) * 2 - 1, (c >> 1 & 1) * 2 - 1, (c >> 2) * 2 - 1)));
+                    lo = Vector2.Min(lo, sp);
+                    hi = Vector2.Max(hi, sp);
+                }
+                for (int i = 0; i < 9; i++)
+                    for (int j = 0; j < 9; j++)
+                    {
+                        var screen = new Vector3(Mathf.Lerp(lo.x, hi.x, (i + 0.5f) / 9), Mathf.Lerp(lo.y, hi.y, (j + 0.5f) / 9), 0f);
+                        if (!Physics.Raycast(cam.ScreenPointToRay(screen), out RaycastHit h, 1000f, LayerUtil.DefaultEquivalent) ||
+                            FlightGlobals.GetPartUpwardsCached(h.collider.gameObject) != hull)
+                            continue;
+                        onHull++;
+                        // the editor reads the cursor as Input.mousePosition - srfAttachCursorOffset
+                        offset.SetValue(ed, mouse - screen);
+                        (Vector3 node, Vector3 outward)? Place(bool snap)
+                        {
+                            GameSettings.VAB_USE_ANGLE_SNAP = snap;
+                            object att = check.Invoke(ed, new object[] { seat });
+                            var mode = (AttachModes)attT.GetField("mode").GetValue(att);
+                            var parent = (Part)attT.GetField("potentialParent").GetValue(att);
+                            if (mode != AttachModes.SRF_ATTACH || parent != hull)
+                            {
+                                firstMiss = firstMiss ?? $"{mode}, parent {(parent != null ? parent.name : "none")}";
+                                return null;
+                            }
+                            var pos = (Vector3)attT.GetField("position").GetValue(att);
+                            var rot = (Quaternion)attT.GetField("rotation").GetValue(att);
+                            return (pos + rot * seat.attRotation * seat.srfAttachNode.position, rot * seat.attRotation * seat.srfAttachNode.orientation);
+                        }
+                        var free = Place(false);
+                        var snapped = Place(true);
+                        if (free == null || snapped == null) { notSrf++; continue; }
+                        tried++;
+                        float d = (snapped.Value.node - h.point).magnitude, a = Vector3.Angle(snapped.Value.outward, h.normal);
+                        stockD = Mathf.Max(stockD, (free.Value.node - h.point).magnitude);
+                        worstD = Mathf.Max(worstD, d);
+                        worstA = Mathf.Max(worstA, a);
+                        if (d > 0.01f || a > 1f)
+                        {
+                            Vector3 l = hull.transform.InverseTransformPoint(h.point);
+                            fails.Add($"cursor on local ({l.x:F2}, {l.y:F2}, {l.z:F2}): snapped {d:F2} m from it, {a:F0} deg off the face");
+                        }
+                    }
+            }
+            finally
+            {
+                GameSettings.VAB_USE_ANGLE_SNAP = snapWas;
+                offset.SetValue(ed, offsetWas);
+                Object.Destroy(seat.gameObject);
+            }
+            ctx.Record("cursor", $"mouse {mouse}, screen {Screen.width}x{Screen.height}, camera {cam.pixelWidth}x{cam.pixelHeight}; " +
+                                 $"{onHull} rays on the hull, {notSrf} not surface-attached ({firstMiss ?? "-"})");
+            ctx.Record("spots", $"{tried} on the hull; snapped worst {worstD:F3} m from the cursor's spot, {worstA:F1} deg off its face; snap off worst {stockD:F3} m");
+            Assert.True(tried >= 20, $"the cursor finds the hull ({tried} spots; {onHull} rays on it, {notSrf} not surface-attached: {firstMiss ?? "-"}; mouse {mouse})");
+            Assert.True(fails.Count == 0, $"{fails.Count} of {tried} snapped placements off the cursor's spot: " + string.Join("; ", fails.Take(8)));
         }
 
         /// <summary>

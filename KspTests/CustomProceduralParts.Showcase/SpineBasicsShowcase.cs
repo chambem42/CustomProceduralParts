@@ -9,6 +9,7 @@ using KSP.UI.Screens;
 using KspTest;
 using ProceduralParts;
 using UnityEngine;
+using UnityEngine.UI;
 using static CustomProceduralParts.Showcase.B2Showcase;
 
 namespace CustomProceduralParts.Showcase
@@ -45,6 +46,7 @@ namespace CustomProceduralParts.Showcase
             CrossSectionEditor._gridW = 380f;
             CrossSectionEditor._gridH = 300f;
             Imgui.EnsurePatched();
+            Reseed(20261120);   // the same hand on every run
             Textures.HoldNow();
             Pointer(false);   // the real mouse, wherever it is, mustn't hover the UI (part list tooltips)
             yield return Wait.Frames(20);
@@ -218,9 +220,10 @@ namespace CustomProceduralParts.Showcase
                     RaycastHit? side2 = SkinBetween(part, s, seg, 0.5f, Side(part)), top2 = SkinBetween(part, s, seg, 0.8f, Up(part));
                     if (top != null && sideHit != null && side2 != null && top2 != null)
                     {
-                        yield return AttachRadial(part, "airScoop", new[] { side2.Value, top.Value }, p => intakeTop = p);
+                        // looked up in the parts list's search, then picked from it twice
+                        yield return AttachRadial(part, "airScoop", "intake", new[] { side2.Value, top.Value }, p => intakeTop = p);
                         yield return Frames(15, null);
-                        yield return AttachRadial(part, "airScoop", new[] { top2.Value, sideHit.Value }, p => intakeSide = p);
+                        yield return AttachRadial(part, "airScoop", null, new[] { top2.Value, sideHit.Value }, p => intakeSide = p);
                     }
                     else Debug.LogWarning("[SpineBasicsShowcase] no spots on the body for the intakes");
                 }
@@ -241,6 +244,7 @@ namespace CustomProceduralParts.Showcase
                 rec.Caption("", "");
                 FrameRecorder.Paused = true;   // a cut, under the card: a fresh three-node Spine
                 foreach (Part p in new[] { intakeTop, intakeSide }) Remove(p);
+                ClearSearch();
                 ResetHull(s, part);
                 s.SelectNode(1);
                 yield return Frames(8, null);
@@ -285,15 +289,24 @@ namespace CustomProceduralParts.Showcase
                 yield return Frames(20, null);
 
                 rec.Caption("Save As", "Give it a name and it's ready to use on any craft");
-                Rect? saveAs = ControlRect(Win, c => c.Label == "Save As");
-                if (saveAs != null) yield return MoveCursor(() => saveAs.Value.center - new Vector2(160f, 0f), 18);
+                // the name field: the text field showing the name, else the one after the "Save as" label
+                string oldName = ed._saveAsName;
+                Rect? nameField = ControlRect(Win, c => c.Kind == Imgui.Kind.TextField && c.Text == oldName)
+                                  ?? ControlRect(Win, c => c.Kind == Imgui.Kind.TextField && (c.Preceding ?? "").StartsWith("Save as", StringComparison.OrdinalIgnoreCase));
+                if (nameField != null)
+                {
+                    Vector2 at = Aim(nameField.Value);
+                    yield return MoveCursor(() => at, 18);
+                }
+                else Debug.LogWarning("[SpineBasicsShowcase] no Save As name field on screen");
                 FrameRecorder.CursorPressed = true;
                 yield return Frames(4, null);
                 FrameRecorder.CursorPressed = false;
+                yield return Frames(Rng.Next(5, 10), null);
                 for (int k = 1; k <= Hull.Length; k++)
                 {
                     ed._saveAsName = Hull.Substring(0, k);
-                    yield return Frames(3, null);
+                    yield return Frames(Hull[k - 1] == ' ' ? Rng.Next(4, 8) : Rng.Next(2, 5), null);   // typed, unevenly
                 }
                 yield return Hover(() => ControlRect(Win, c => c.Label == "Save As")?.center ?? FrameRecorder.CursorPos, 75);
                 yield return ClickControl(Win, c => c.Label == "Save As", () => ed.SaveTo(Hull, false));
@@ -339,8 +352,8 @@ namespace CustomProceduralParts.Showcase
                     s.nodePos = s.nodes[shoulder].position = Mathf.Lerp(sp0, 0.72f, t);
                 }, 45);
                 yield return PawFloat(part, s, "nodeOffsetV", s.nodes[shoulder].offsetV, 0.1f);
-                // the run narrows to the bow: Concave (the blend's name) keeps it full till the stem, a convex look
-                yield return PawChoose(part, "nodeSlopeOpt", "Concave", () => SetField(s, "nodeSlopeOpt", "Concave"));
+                // the run narrows to the bow: Convex keeps it full till the stem
+                yield return PawChoose(part, "nodeSlopeOpt", "Convex", () => SetField(s, "nodeSlopeOpt", "Convex"));
                 yield return Frames(15, null);
                 yield return ClickWorld(() => NodeHandle(s, 0), () => s.SelectNode(0));
                 rec.Caption("A flat back", "The back node: a little narrower and lower than the middle");
@@ -370,6 +383,7 @@ namespace CustomProceduralParts.Showcase
                 ctx.Record("frames", FrameRecorder.End());
                 Pointer(true);
                 Textures.Release();
+                ClearSearch();
                 var ed = UnityEngine.Object.FindObjectOfType<CrossSectionEditor>();
                 if (ed != null) UnityEngine.Object.Destroy(ed.gameObject);
                 var ow = UnityEngine.Object.FindObjectOfType<SpineOptionsWindow>();
@@ -421,18 +435,34 @@ namespace CustomProceduralParts.Showcase
             p.transform.position = point - rot * p.srfAttachNode.position;
         }
 
-        // A stock part picked from the parts list, carried over the body through the `path` spots (the cursor's ray
-        // onto the body each frame: the part sits flat on whatever face is under it, as the editor shows a part being
-        // placed; off the body it floats on the ray), and attached at the last one with EditorLogic's own attach
-        // (private; its Attachment is internal).
-        private static IEnumerator AttachRadial(Part body, string partName, RaycastHit[] path, Action<Part> made)
+        // A stock part picked from the parts list (`search` typed into its search field first, unless null: the list
+        // already shows it), carried over the body through the `path` spots (the cursor's ray onto the body each
+        // frame: the part sits flat on whatever face is under it, as the editor shows a part being placed; off the
+        // body it floats on the ray), and attached at the last one with EditorLogic's own attach (private; its
+        // Attachment is internal).
+        private static IEnumerator AttachRadial(Part body, string partName, string search, RaycastHit[] path, Action<Part> made)
         {
             Camera cam = EditorLogic.fetch.editorCamera;
             AvailablePart ap = PartLoader.getPartInfoByName(partName);
-            Vector2 list = new Vector2(70f, 0.42f * Screen.height);   // the parts list
-            yield return MoveCursor(() => list, 22);
+            if (search != null) yield return SearchParts(search);
+            // its icon, once the list has it in view and has stopped moving it
+            RectTransform icon = null;
+            Vector2 was = new Vector2(-1f, -1f);
+            for (int t = 0, still = 0; t < 120 && still < 4; t++)
+            {
+                icon = PartIcon(partName);
+                Vector2 now = icon != null ? GuiRect(icon).center : new Vector2(-1f, -1f);
+                still = icon != null && (now - was).sqrMagnitude < 0.25f ? still + 1 : 0;
+                was = now;
+                yield return null;
+            }
+            if (icon != null) yield return MoveCursor(AimAt(icon), 30);
+            else Debug.LogWarning($"[SpineBasicsShowcase] {partName}: no icon in view in the parts list; picked where the cursor was");
+            Vector2 list = FrameRecorder.CursorPos;
+            yield return Frames(Rng.Next(3, 8), null);   // a look at it before the click
             FrameRecorder.CursorPressed = true;
             yield return Frames(4, null);
+            EndSearchEdit();   // the click takes the focus off the search field
             FrameRecorder.CursorPressed = false;
             Part p = UnityEngine.Object.Instantiate(ap.partPrefab);
             p.gameObject.SetActive(true);
@@ -448,17 +478,21 @@ namespace CustomProceduralParts.Showcase
             foreach (RaycastHit h in path) stops.Add(ScreenOf(h.point));
             for (int leg = 1; leg < stops.Count; leg++)
             {
-                int n = Quick(leg == 1 ? 40 : 50);
+                int n = DragFrames(leg == 1 ? 40 : 50);
+                Stroke st = Stroke.Random();
+                Vector2 a = stops[leg - 1], b = stops[leg], perp = new Vector2(a.y - b.y, b.x - a.x).normalized;
+                float bow = Mathf.Min(0.05f * (b - a).magnitude, 30f) * Rand(-1f, 1f);
                 for (int k = 1; k <= n; k++)
                 {
-                    Vector2 c = Vector2.Lerp(stops[leg - 1], stops[leg], B2Showcase.Smooth((float)k / n));
+                    float f = st.At((float)k / n);
+                    Vector2 c = Vector2.Lerp(a, b, f) + perp * (bow * Mathf.Sin(Mathf.PI * f));
                     FrameRecorder.CursorPos = c;
                     Ray r = cam.ScreenPointToRay(new Vector3(c.x, Screen.height - c.y, 0f));
                     if (BodyHit(body, r) is RaycastHit h) FlatOn(p, body, h.point, h.normal);
                     else p.transform.position = r.GetPoint(depth) - p.transform.rotation * p.srfAttachNode.position;
                     yield return Frames(1, null);
                 }
-                yield return Frames(leg == stops.Count - 1 ? 6 : 18, null);
+                yield return Frames(leg == stops.Count - 1 ? Rng.Next(4, 9) : Rng.Next(12, 22), null);
             }
             RaycastHit end = path[path.Length - 1];
             FlatOn(p, body, end.point, end.normal);
@@ -484,6 +518,63 @@ namespace CustomProceduralParts.Showcase
             FrameRecorder.CursorPressed = false;
             made(p);
             yield return Frames(8, null);
+        }
+
+        // ---- the parts list's search -------------------------------------------------------------------------------
+
+        // The search field (a TextMeshPro input field: reached by reflection, so the showcase needn't reference it).
+        private static Component SearchField() =>
+            PartCategorizer.Instance == null ? null : typeof(BasePartCategorizer).GetField("searchField").GetValue(PartCategorizer.Instance) as Component;
+
+        private static void SetSearch(Component f, string text) => f.GetType().GetProperty("text").SetValue(f, text, null);
+
+        // Clicked, then `text` typed into it a letter at a time (each one a search, as the list does as you type).
+        private static IEnumerator SearchParts(string text)
+        {
+            Component f = SearchField();
+            if (f == null) { Debug.LogWarning("[SpineBasicsShowcase] no parts search field"); yield break; }
+            yield return MoveCursor(AimAt((RectTransform)f.transform), 30);
+            FrameRecorder.CursorPressed = true;
+            yield return Frames(4, null);
+            PartCategorizer.Instance.FocusSearchField();
+            FrameRecorder.CursorPressed = false;
+            yield return Frames(Rng.Next(6, 12), null);
+            for (int k = 1; k <= text.Length; k++)
+            {
+                SetSearch(f, text.Substring(0, k));
+                yield return Frames(Rng.Next(3, 7), null);
+            }
+        }
+
+        // The focus off the search field (its text kept), and its keyboard lock with it.
+        private static void EndSearchEdit()
+        {
+            if (SearchField() is Component f)
+            {
+                MethodInfo m = f.GetType().GetMethods().FirstOrDefault(x => x.Name == "DeactivateInputField");
+                m?.Invoke(f, m.GetParameters().Select(p => p.HasDefaultValue ? p.DefaultValue : (object)false).ToArray());
+            }
+            InputLockManager.RemoveControlLock("SearchFieldTextInput");
+        }
+
+        private static void ClearSearch()
+        {
+            if (SearchField() is Component f) SetSearch(f, "");
+            EndSearchEdit();
+        }
+
+        // A part's icon in the parts list, if the list shows it in view.
+        private static RectTransform PartIcon(string name)
+        {
+            EditorPartList list = EditorPartList.Instance;
+            if (list == null || list.partGrid == null) return null;
+            ScrollRect sr = list.partListScrollRect;
+            RectTransform viewRt = sr == null ? null : sr.viewport != null ? sr.viewport : (RectTransform)sr.transform;
+            Rect view = viewRt != null ? GuiRect(viewRt) : new Rect(0f, 0f, Screen.width, Screen.height);
+            foreach (EditorPartIcon ic in list.partGrid.GetComponentsInChildren<EditorPartIcon>(false))
+                if (ic.partInfo != null && ic.partInfo.name == name && view.Contains(GuiRect((RectTransform)ic.transform).center))
+                    return (RectTransform)ic.transform;
+            return null;
         }
 
         // A PAW tap does nothing while an input lock holds the part menus' controls (a window's lock, taken while the
@@ -589,7 +680,7 @@ namespace CustomProceduralParts.Showcase
                 bool up = want > at;
                 UIButtonToggle b = up ? it.inc : it.dec;
                 bool again = b == last;   // the same arrow again: a repeated click, twice as quick
-                if (!again) yield return MoveCursor(() => Center((RectTransform)b.transform), last == null ? 18 : 8);
+                if (!again) yield return MoveCursor(AimAt((RectTransform)b.transform), last == null ? 18 : 8);
                 last = b;
                 FrameRecorder.CursorPressed = true;
                 yield return Frames(again ? 2 : 3, null);
@@ -660,7 +751,7 @@ namespace CustomProceduralParts.Showcase
                 UIPartActionFloatEdit e = Edit();
                 UIButtonToggle b = large ? (up ? e.incLarge : e.decLarge) : (up ? e.incSmall : e.decSmall);
                 bool again = b == last;   // the same button again: a repeated click, twice as quick
-                if (!again) yield return MoveCursor(() => Center((RectTransform)b.transform), last == null ? 18 : 8);
+                if (!again) yield return MoveCursor(AimAt((RectTransform)b.transform), last == null ? 18 : 8);
                 last = b;
                 FrameRecorder.CursorPressed = true;
                 yield return Frames(again ? 2 : 3, Ease);
@@ -706,12 +797,18 @@ namespace CustomProceduralParts.Showcase
             return NodeHandle(s, i) + cam.transform.up * 0.32f;
         }
 
+        // A few pixels off a handle's centre (the handles are about 20 px across): where a hand lands on it.
+        private static Vector2 Nudge() => new Vector2(Rand(-3f, 3f), Rand(-3f, 3f));
+
         // The cursor onto a point in the scene, pressed, `act`, released.
         // `again`: a repeated click on the same spot, twice as quick (the cursor is already there).
         internal static IEnumerator ClickWorld(Func<Vector3> at, Action act, bool again = false)
         {
-            if (!again) yield return MoveCursor(() => ScreenOf(at()), 18);
-            else FrameRecorder.CursorPos = ScreenOf(at());
+            if (!again)
+            {
+                Vector2 off = Nudge();
+                yield return MoveCursor(() => ScreenOf(at()) + off, 18);
+            }
             FrameRecorder.CursorPressed = true;
             yield return Frames(again ? 2 : 4, null);
             act();
@@ -724,16 +821,18 @@ namespace CustomProceduralParts.Showcase
         // handle, release: one full rebuild, as the gizmo's own drag ends.
         internal static IEnumerator GizmoDrag(ProceduralShapeSpine s, Func<Vector3> grab, Action<float> apply, int n)
         {
-            yield return MoveCursor(() => ScreenOf(grab()), 18);
+            Vector2 off = Nudge();   // where on the handle it's held, all the way
+            yield return MoveCursor(() => ScreenOf(grab()) + off, 18);
             FrameRecorder.CursorPressed = true;
             s.StartDragUndo();   // as the gizmo's own drag: one undo step
-            yield return Frames(5, null);
-            n = Quick(n);
+            yield return Frames(Rng.Next(3, 7), null);
+            n = DragFrames(n);
+            Stroke st = Stroke.Random();
             for (int k = 1; k <= n; k++)
             {
-                apply(B2Showcase.Smooth((float)k / n));
+                apply(st.At((float)k / n));
                 s.RebuildLive();
-                FrameRecorder.CursorPos = ScreenOf(grab());
+                FrameRecorder.CursorPos = ScreenOf(grab()) + off;
                 yield return null;
             }
             s.RebuildAndPropagate();
@@ -748,12 +847,13 @@ namespace CustomProceduralParts.Showcase
         // The cursor on a node's circle, the wheel turned `clicks` notches (no press drawn).
         private static IEnumerator Wheel(ProceduralShapeSpine s, int i, int dir, int clicks)
         {
-            yield return MoveCursor(() => ScreenOf(NodeHandle(s, i)), 14);
+            Vector2 off = Nudge();
+            yield return MoveCursor(() => ScreenOf(NodeHandle(s, i)) + off, 14);
             for (int k = 0; k < clicks; k++)
             {
                 s.ResizeNode(i, dir);
-                FrameRecorder.CursorPos = ScreenOf(NodeHandle(s, i));
-                yield return Frames(5, null);
+                FrameRecorder.CursorPos = ScreenOf(NodeHandle(s, i)) + off;
+                yield return Frames(Rng.Next(3, 7), null);   // a finger on the wheel: notches unevenly spaced
             }
             yield return Frames(8, null);
         }
@@ -796,10 +896,11 @@ namespace CustomProceduralParts.Showcase
             yield return MoveCursor(() => at(from), 18);
             FrameRecorder.CursorPressed = true;
             yield return Frames(3, null);
-            n = Quick(n);
+            n = DragFrames(n);
+            Stroke st = Stroke.Random();
             for (int i = 1; i <= n; i++)
             {
-                float v = Mathf.Lerp(from, to, B2Showcase.Smooth((float)i / n));
+                float v = Mathf.Lerp(from, to, st.At((float)i / n));
                 FrameRecorder.CursorPos = at(v);
                 ed.SetStretch(Mathf.Round(v * 20f) / 20f);
                 yield return null;

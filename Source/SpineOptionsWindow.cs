@@ -64,6 +64,13 @@ namespace CustomProceduralParts
             bool click = SpineGui.Check(SpineSettings.ClickBeforeDrag, "Click a node before dragging it");
             bool outlines = SpineGui.Check(SpineSettings.ShowOutlines, "Show cross-section outlines");
             SpineSettings.Set(pick, click, outlines);
+            GUILayout.Label("Least space between nodes (of the part's length)");
+            GUILayout.BeginHorizontal();
+            float gap = SpineSettings.MinNodeGap;
+            foreach (float g in SpineSettings.NodeGapChoices)
+                if (SpineGui.Radio(Mathf.Approximately(gap, g), g > 0f ? $"{g * 100f:0.##}%" : "None")) SpineSettings.SetMinNodeGap(g);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
 
             // this part's (saved with the craft; its symmetry counterparts follow)
             GUILayout.Space(6f);

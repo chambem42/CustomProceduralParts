@@ -38,7 +38,13 @@ namespace CustomProceduralParts
         private const float MinGridPx = 200f, MaxGridPx = 1200f;
         private const float ViewHalf = 1.15f;       // unit box is [-1,1]; a margin around it
         private const float HitPx = 8f;
-        private static readonly float[] GridSteps = { 0.5f, 0.25f, 0.2f, 0.125f, 0.1f, 0.0625f, 0.05f, 0.025f };
+        private static readonly float[] GridSteps = { 0.5f, 0.25f, 0.2f, 0.125f, 0.1f, 0.0625f, 0.05f, 0.025f, 0.0125f, 0.01f, 0.005f, 0.0025f, 0.001f };
+        // The plot's view: zoomed by _zoom (1: the box and its margin fill the plot) about the unit-space point at the
+        // plot's middle (_center). The mouse wheel zooms about the pointer; dragging where there's no vertex pans.
+        private const float MinZoom = 0.5f, MaxZoom = 500f, ZoomStep = 1.2f;
+        private float _zoom = 1f;
+        private Vector2 _center;
+        private bool _panning;
 
         private Rect _win = new Rect(320f, 90f, 440f, 10f);
         private readonly int _winId = "SpineCrossSectionEditor".GetHashCode();
@@ -292,7 +298,7 @@ namespace CustomProceduralParts
         {
             if (!HighLogic.LoadedSceneIsEditor) { Destroy(gameObject); return; }
             // Typing a name must not reach the editor's hotkeys, wherever the mouse is.
-            bool want = _mouseOver || _drag >= 0 || _typing || _resizing;
+            bool want = _mouseOver || _drag >= 0 || _typing || _resizing || _panning;
             if (want && !_locked)
             {
                 InputLockManager.SetControlLock(ControlTypes.EDITOR_LOCK | ControlTypes.CAMERACONTROLS | ControlTypes.KEYBOARDINPUT, LockId);
@@ -443,6 +449,7 @@ namespace CustomProceduralParts
             HandleGridInput();
             if (Event.current.type == EventType.Repaint) DrawGrid();
             _tips.Add(_gridRect, "Drag a vertex to move it. Double-click an edge to add a vertex; right-click one to remove it. " +
+                                 "Mouse wheel zooms; drag where there's no vertex (or with the middle button) to pan. " +
                                  "The box is the node's width x height.", _win.position);
 
             GUILayout.BeginHorizontal();
@@ -458,6 +465,12 @@ namespace CustomProceduralParts
             Tip("The grid step, as a share of the box");
             if (GUILayout.Button("+", GUILayout.Width(26f))) _gridIdx = Mathf.Min(GridSteps.Length - 1, _gridIdx + 1);
             Tip("A coarser grid");
+            if (GUILayout.Button(_zoom == 1f && _center == Vector2.zero ? "1:1" : $"x{_zoom:0.#}", GUILayout.Width(52f)))
+            {
+                _zoom = 1f;
+                _center = Vector2.zero;
+            }
+            Tip("The plot's zoom (mouse wheel; drag to pan): click for the whole box again");
             GUILayout.EndHorizontal();
 
             GUILayout.BeginHorizontal();
@@ -617,14 +630,23 @@ namespace CustomProceduralParts
 
         // --- grid ---
 
-        private float ScaleX => _gridRect.width / (2f * ViewHalf);
-        private float ScaleY => _gridRect.height / (2f * ViewHalf);
+        private float ScaleX => _gridRect.width / (2f * ViewHalf) * _zoom;
+        private float ScaleY => _gridRect.height / (2f * ViewHalf) * _zoom;
+        private float ViewHalfNow => ViewHalf / _zoom;   // the view's half-extent in unit space, either axis
 
         private Vector2 ToPx(Vector2 u) =>
-            new Vector2(_gridRect.x + (u.x + ViewHalf) * ScaleX, _gridRect.y + (ViewHalf - u.y) * ScaleY);
+            new Vector2(_gridRect.center.x + (u.x - _center.x) * ScaleX, _gridRect.center.y - (u.y - _center.y) * ScaleY);
 
         private Vector2 ToUnit(Vector2 px) =>
-            new Vector2((px.x - _gridRect.x) / ScaleX - ViewHalf, ViewHalf - (px.y - _gridRect.y) / ScaleY);
+            new Vector2(_center.x + (px.x - _gridRect.center.x) / ScaleX, _center.y - (px.y - _gridRect.center.y) / ScaleY);
+
+        // Zoom by `factor` keeping the unit point under the pointer where it is.
+        private void ZoomAt(Vector2 px, float factor)
+        {
+            Vector2 u = ToUnit(px);
+            _zoom = Mathf.Clamp(_zoom * factor, MinZoom, MaxZoom);
+            _center = new Vector2(u.x - (px.x - _gridRect.center.x) / ScaleX, u.y + (px.y - _gridRect.center.y) / ScaleY);
+        }
 
         private Vector2 Place(Vector2 u)
         {
@@ -672,6 +694,12 @@ namespace CustomProceduralParts
             Event e = Event.current;
             switch (e.GetTypeForControl(ctl))
             {
+                case EventType.ScrollWheel:
+                    if (!_gridRect.Contains(e.mousePosition)) return;
+                    ZoomAt(e.mousePosition, e.delta.y > 0f ? 1f / ZoomStep : ZoomStep);
+                    e.Use();
+                    break;
+
                 case EventType.MouseDown:
                     if (!_gridRect.Contains(e.mousePosition)) return;
                     int v = HitVertex(e.mousePosition);
@@ -684,6 +712,7 @@ namespace CustomProceduralParts
                             if (edge >= 0 && !InsertOnEdge(edge, Place(ToUnit(at))))
                                 SetStatus($"At most {ProceduralShapeSpine.MaxSectionVerts} vertices.", true);
                         }
+                        else { _panning = true; GUIUtility.hotControl = ctl; }   // no vertex under it: pan
                         e.Use();
                     }
                     else if (e.button == 1 && v >= 0)
@@ -691,10 +720,18 @@ namespace CustomProceduralParts
                         if (!DeleteVertex(v)) SetStatus("A section needs at least 3 vertices.", true);
                         e.Use();
                     }
+                    else if (e.button == 2) { _panning = true; GUIUtility.hotControl = ctl; e.Use(); }
                     break;
 
                 case EventType.MouseDrag:
-                    if (GUIUtility.hotControl != ctl || _drag < 0) return;
+                    if (GUIUtility.hotControl != ctl) return;
+                    if (_panning)
+                    {
+                        _center += new Vector2(-e.delta.x / ScaleX, e.delta.y / ScaleY);
+                        e.Use();
+                        return;
+                    }
+                    if (_drag < 0) return;
                     MoveVertex(_drag, Place(ToUnit(e.mousePosition)));
                     e.Use();
                     break;
@@ -702,6 +739,7 @@ namespace CustomProceduralParts
                 case EventType.MouseUp:
                     if (GUIUtility.hotControl != ctl) return;
                     GUIUtility.hotControl = 0;
+                    if (_panning) { _panning = false; e.Use(); return; }
                     _drag = -1;
                     string err = SectionGeometry.Validate(_verts);
                     if (err != null) SetStatus(err, true);
@@ -734,6 +772,7 @@ namespace CustomProceduralParts
             Color edge = valid ? new Color(1f, 0.85f, 0.2f, 1f) : new Color(1f, 0.35f, 0.3f, 1f);
             int w = Mathf.RoundToInt(_gridRect.width), h = Mathf.RoundToInt(_gridRect.height);
             string key = _gridIdx + "|" + valid + "|" + w + "x" + h + "|" + Mathf.RoundToInt(_bgAlpha * 100f) + "|" + _mirrorLR + _mirrorTB
+                         + "|" + _zoom.ToString("R") + "," + _center.x.ToString("R") + "," + _center.y.ToString("R")
                          + "|" + SectionGeometry.Format(_verts);
             if (_tex == null || key != _texKey)
             {
@@ -742,10 +781,11 @@ namespace CustomProceduralParts
             }
             GUI.DrawTexture(_gridRect, _tex);
 
-            int hover = _drag >= 0 ? _drag : HitVertex(Event.current.mousePosition);
+            int hover = _drag >= 0 ? _drag : _gridRect.Contains(Event.current.mousePosition) ? HitVertex(Event.current.mousePosition) : -1;
             for (int i = 0; i < _verts.Count; i++)
             {
                 Vector2 c = ToPx(_verts[i]);
+                if (!_gridRect.Contains(c)) continue;   // zoomed or panned off the plot
                 float r = (i == hover) ? 5f : 3.5f;
                 Color col = (i == hover) ? Color.white : (i == 0 ? new Color(0.4f, 1f, 0.5f) : edge);
                 if (i != hover && Mirroring && _mapF[i] != 0) col.a = 0.45f;   // a mirror image: dimmer
@@ -774,19 +814,18 @@ namespace CustomProceduralParts
             // fainter lines read on the dark fill; over the scene they need more weight
             float gridA = Mathf.Lerp(0.4f, 0.10f, _bgAlpha), axisA = Mathf.Lerp(0.6f, 0.28f, _bgAlpha);
             float step = GridSteps[_gridIdx];
+            float hv = ViewHalfNow, x0 = _center.x - hv, x1 = _center.x + hv, y0 = _center.y - hv, y1 = _center.y + hv;
             if (step * Mathf.Min(TexScaleX, TexScaleY) >= 5f)
             {
-                int n = Mathf.FloorToInt(ViewHalf / step);
-                for (int k = -n; k <= n; k++)
-                {
-                    TexLine(new Vector2(k * step, -ViewHalf), new Vector2(k * step, ViewHalf), new Color(1f, 1f, 1f, gridA), 1);
-                    TexLine(new Vector2(-ViewHalf, k * step), new Vector2(ViewHalf, k * step), new Color(1f, 1f, 1f, gridA), 1);
-                }
+                for (int k = Mathf.CeilToInt(x0 / step); k <= Mathf.FloorToInt(x1 / step); k++)
+                    TexLine(new Vector2(k * step, y0), new Vector2(k * step, y1), new Color(1f, 1f, 1f, gridA), 1);
+                for (int k = Mathf.CeilToInt(y0 / step); k <= Mathf.FloorToInt(y1 / step); k++)
+                    TexLine(new Vector2(x0, k * step), new Vector2(x1, k * step), new Color(1f, 1f, 1f, gridA), 1);
             }
             // a mirror line drawn bolder and tinted
             var mirrorCol = new Color(1f, 0.45f, 0.9f, 0.85f);
-            TexLine(new Vector2(0f, -ViewHalf), new Vector2(0f, ViewHalf), _mirrorLR ? mirrorCol : new Color(1f, 1f, 1f, axisA), _mirrorLR ? 2 : 1);
-            TexLine(new Vector2(-ViewHalf, 0f), new Vector2(ViewHalf, 0f), _mirrorTB ? mirrorCol : new Color(1f, 1f, 1f, axisA), _mirrorTB ? 2 : 1);
+            TexLine(new Vector2(0f, y0), new Vector2(0f, y1), _mirrorLR ? mirrorCol : new Color(1f, 1f, 1f, axisA), _mirrorLR ? 2 : 1);
+            TexLine(new Vector2(x0, 0f), new Vector2(x1, 0f), _mirrorTB ? mirrorCol : new Color(1f, 1f, 1f, axisA), _mirrorTB ? 2 : 1);
             Vector2[] box = { new Vector2(-1f, -1f), new Vector2(1f, -1f), new Vector2(1f, 1f), new Vector2(-1f, 1f) };
             for (int i = 0; i < 4; i++) TexLine(box[i], box[(i + 1) % 4], new Color(0.4f, 0.8f, 1f, 0.6f), 1);
             for (int i = 0; i < _verts.Count; i++) TexLine(_verts[i], _verts[(i + 1) % _verts.Count], edge, 2);
@@ -795,14 +834,17 @@ namespace CustomProceduralParts
             _tex.Apply(false);
         }
 
-        private float TexScaleX => _texW / (2f * ViewHalf);
-        private float TexScaleY => _texH / (2f * ViewHalf);
+        private float TexScaleX => _texW / (2f * ViewHalf) * _zoom;
+        private float TexScaleY => _texH / (2f * ViewHalf) * _zoom;
 
-        // Unit-space segment into the texture (row 0 = bottom, so +y is up as in unit space), alpha-blended.
+        // Unit-space segment into the texture (row 0 = bottom, so +y is up as in unit space), alpha-blended; cut to
+        // the view first (zoomed in, the box's sides would run thousands of pixels off the texture).
         private void TexLine(Vector2 a, Vector2 b, Color col, int width)
         {
+            if (!ClipToView(ref a, ref b)) return;
             var sc = new Vector2(TexScaleX, TexScaleY);
-            Vector2 pa = Vector2.Scale(a + new Vector2(ViewHalf, ViewHalf), sc), pb = Vector2.Scale(b + new Vector2(ViewHalf, ViewHalf), sc);
+            var mid = new Vector2(0.5f * _texW, 0.5f * _texH);
+            Vector2 pa = Vector2.Scale(a - _center, sc) + mid, pb = Vector2.Scale(b - _center, sc) + mid;
             int steps = Mathf.Max(1, Mathf.CeilToInt(Mathf.Max(Mathf.Abs(pb.x - pa.x), Mathf.Abs(pb.y - pa.y))));
             int lastX = int.MinValue, lastY = int.MinValue;
             for (int s = 0; s <= steps; s++)
@@ -814,6 +856,31 @@ namespace CustomProceduralParts
                 for (int dy = 0; dy < width; dy++)
                     for (int dx = 0; dx < width; dx++) Blend(x0 + dx, y0 + dy, col);
             }
+        }
+
+        // The segment cut to the view (a little past it, for line width), Liang-Barsky; false if none of it is in view.
+        private bool ClipToView(ref Vector2 a, ref Vector2 b)
+        {
+            float h = ViewHalfNow * 1.02f;
+            float xmin = _center.x - h, xmax = _center.x + h, ymin = _center.y - h, ymax = _center.y + h;
+            Vector2 d = b - a;
+            float t0 = 0f, t1 = 1f;
+            if (!ClipEdge(-d.x, a.x - xmin, ref t0, ref t1) || !ClipEdge(d.x, xmax - a.x, ref t0, ref t1) ||
+                !ClipEdge(-d.y, a.y - ymin, ref t0, ref t1) || !ClipEdge(d.y, ymax - a.y, ref t0, ref t1))
+                return false;
+            Vector2 a0 = a;
+            a = a0 + t0 * d;
+            b = a0 + t1 * d;
+            return true;
+        }
+
+        private static bool ClipEdge(float p, float q, ref float t0, ref float t1)
+        {
+            if (Mathf.Abs(p) < 1e-12f) return q >= 0f;
+            float t = q / p;
+            if (p < 0f) { if (t > t1) return false; if (t > t0) t0 = t; }
+            else { if (t < t0) return false; if (t < t1) t1 = t; }
+            return true;
         }
 
         // "Over" compositing, so lines keep their own weight on a see-through background.

@@ -18,6 +18,8 @@
 
   <ItemGroup>
     <PackageReference Include="Krafs.Publicizer" Version="2.2.1" PrivateAssets="all" />
+    <!-- Harmony at run time is KSP's 000_Harmony (CKAN Harmony2) -->
+    <PackageReference Include="Lib.Harmony" Version="2.2.1" ExcludeAssets="runtime" PrivateAssets="all" />
   </ItemGroup>
 
   <!-- ProceduralAbstractShape's UpdateShape / InitializeAttachmentNodes are internal abstract, so a
