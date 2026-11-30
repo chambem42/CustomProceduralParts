@@ -938,6 +938,64 @@ namespace CustomProceduralParts.KspTests
             }
         }
 
+        // A V-keeled hull section, and the same hull with its keel cut flat (a narrow flat, a vertex in its middle on
+        // the centreline): where a second part meets the hull from below (the 5415's sonar dome)
+        private static readonly Vector2[] VeeHull =
+        {
+            new Vector2(0f, -1f), new Vector2(0.3f, -0.8f), new Vector2(0.7f, -0.4f), new Vector2(1f, 0.2f), new Vector2(1f, 1f),
+            new Vector2(-1f, 1f), new Vector2(-1f, 0.2f), new Vector2(-0.7f, -0.4f), new Vector2(-0.3f, -0.8f),
+        };
+        private static readonly Vector2[] FlatKeelHull =
+        {
+            new Vector2(0f, -1f), new Vector2(0.08f, -1f), new Vector2(0.3f, -0.8f), new Vector2(0.7f, -0.4f), new Vector2(1f, 0.2f),
+            new Vector2(1f, 1f), new Vector2(-1f, 1f), new Vector2(-1f, 0.2f), new Vector2(-0.7f, -0.4f), new Vector2(-0.3f, -0.8f),
+            new Vector2(-0.08f, -1f),
+        };
+
+        /// <summary>
+        /// A flat keel among V-keeled sections keeps its two corners, and every ring stays its own mirror image. Its
+        /// corners, close together, were one feature: one ring point kept one corner (the flat cut to a slope), which
+        /// the symmetric rings then put on the centreline (the flat a point, the 5415's hull where its dome meets it).
+        /// At 24 points a ring the mirror pairing, each pair onto whichever of its points was a vertex, put two pairs on
+        /// one vertex and gave up: the rings stayed lopsided.
+        /// </summary>
+        [UITest(Kind = "Check", StartsAt = StartState.Sph, Craft = "SpineTest")]
+        public static IEnumerator Editor_FlatKeelKeepsItsCorners(TestContext ctx)
+        {
+            ProceduralShapeSpine s = Spine();
+            var snap = new Snapshot(s);
+            int points0 = s.sectionPoints;
+            var fails = new List<string>();
+            try
+            {
+                yield return Use(s, "ZzVeeHull", VeeHull, i => i != 1);
+                yield return Use(s, "ZzFlatKeel", FlatKeelHull, i => i == 1);
+                foreach (int points in new[] { 24, 48 })
+                {
+                    s.sectionPoints = points;
+                    s.UpdateShape(true);
+                    yield return Wait.Frames(1);
+                    Vector2[][] units = s._alignUnits;
+                    Assert.NotNull(units, "a spine with custom sections is aligned");
+                    Vector2[] flat = units[1];
+                    bool corners = HasPoint(flat, new Vector2(-0.08f, -1f)) && HasPoint(flat, new Vector2(0.08f, -1f));
+                    float lopsided = units.Max(r => r.Max(p => r.Min(q => (q - new Vector2(-p.x, p.y)).magnitude)));
+                    string keel = string.Join(" ", flat.Where(p => p.y < -0.9f).OrderBy(p => p.x).Select(p => $"({p.x:F3},{p.y:F3})"));
+                    ctx.Record($"{points} points", $"flat keel {keel}; rings off their mirror images by {lopsided:F4} at most");
+                    if (!corners) fails.Add($"{points} points: the flat's corners not both ring points ({keel})");
+                    if (lopsided > 1e-3f) fails.Add($"{points} points: a ring {lopsided:F3} off its mirror image");
+                }
+                yield return Snap.Shot(ctx, "flat-keel");
+            }
+            finally
+            {
+                s.sectionPoints = points0;
+                snap.Restore();
+                Cleanup("ZzVeeHull", "ZzFlatKeel");
+            }
+            Assert.True(fails.Count == 0, string.Join("; ", fails));
+        }
+
         /// <summary>Neighbouring sections with the same vertex count pair vertex to vertex.</summary>
         [UITest(Kind = "Check", StartsAt = StartState.Sph, Craft = "SpineTest")]
         public static IEnumerator Editor_SameVertexCountPairsVertexToVertex(TestContext ctx)
